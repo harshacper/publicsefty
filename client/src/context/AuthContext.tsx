@@ -101,6 +101,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = () => {
     localStorage.removeItem('token');
     localStorage.removeItem('user');
+    localStorage.removeItem('local_submitted_complaints');
+    try {
+      Object.keys(localStorage).forEach((key) => {
+        if (key.startsWith('local_submitted_complaints')) {
+          localStorage.removeItem(key);
+        }
+      });
+    } catch (e) {}
     setToken(null);
     setUser(null);
   };

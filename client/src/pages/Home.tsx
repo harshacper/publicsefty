@@ -164,26 +164,6 @@ export const Home: React.FC = () => {
                     <span>Track Status Now</span>
                   </button>
                 </form>
-
-                {/* Sample tracking IDs hint for convenience */}
-                <div className="mt-4 pt-3 border-t border-slate-100 text-[11px] text-slate-500">
-                  <span>Demo tracking ID: </span>
-                  <button
-                    type="button"
-                    onClick={() => setQuickTrackingId('CMP-2026-08492')}
-                    className="text-blue-700 font-semibold underline hover:text-blue-900"
-                  >
-                    CMP-2026-08492
-                  </button>
-                  <span> or </span>
-                  <button
-                    type="button"
-                    onClick={() => setQuickTrackingId('CMP-2026-03184')}
-                    className="text-blue-700 font-semibold underline hover:text-blue-900"
-                  >
-                    CMP-2026-03184
-                  </button>
-                </div>
               </div>
             </div>
           </div>

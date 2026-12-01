@@ -246,9 +246,12 @@ export const RegisterComplaint: React.FC = () => {
       const res = await submitComplaint(formData);
       if (res.success && res.complaint) {
         setSubmittedComplaint(res.complaint);
-        // Persist to local cache so user dashboard immediately has it even if network reloads
+        // Persist to user-scoped local cache so user dashboard immediately has it even if network reloads
         try {
-          const raw = localStorage.getItem('local_submitted_complaints');
+          const userCacheKey = user?.email
+            ? `local_submitted_complaints_${user.email.toLowerCase().trim()}`
+            : 'local_submitted_complaints';
+          const raw = localStorage.getItem(userCacheKey);
           const existing = raw ? JSON.parse(raw) : [];
           const updated = [
             res.complaint,
@@ -256,7 +259,9 @@ export const RegisterComplaint: React.FC = () => {
               (c: any) => c.trackingId !== res.complaint.trackingId && c._id !== res.complaint._id
             ),
           ];
-          localStorage.setItem('local_submitted_complaints', JSON.stringify(updated));
+          localStorage.setItem(userCacheKey, JSON.stringify(updated));
+          // Clean legacy unpartitioned key
+          localStorage.removeItem('local_submitted_complaints');
         } catch (e) {
           console.warn('Could not cache complaint locally', e);
         }
@@ -265,10 +270,16 @@ export const RegisterComplaint: React.FC = () => {
         setSubmissionError(res.message || 'Submission failed. Please review your details.');
       }
     } catch (err: any) {
-      setSubmissionError(
-        err.response?.data?.message ||
-          'Server encountered an error while submitting your complaint. Please verify all inputs.'
-      );
+      if (err.response?.status === 401) {
+        setSubmissionError(
+          'Your authentication session has expired or is invalid. Please log in again to record your complaint.'
+        );
+      } else {
+        setSubmissionError(
+          err.response?.data?.message ||
+            'Server encountered an error while submitting your complaint. Please verify all inputs.'
+        );
+      }
     } finally {
       setSubmitting(false);
     }
@@ -976,9 +987,22 @@ export const RegisterComplaint: React.FC = () => {
           </div>
 
           {submissionError && (
-            <div className="p-3 bg-red-50 border-l-4 border-red-500 rounded text-xs text-red-700 flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 flex-shrink-0" />
-              <span>{submissionError}</span>
+            <div className="p-3.5 bg-red-50 border-l-4 border-red-500 rounded-lg text-xs text-red-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-5 h-5 flex-shrink-0 text-red-600" />
+                <span className="font-medium">{submissionError}</span>
+              </div>
+              {(submissionError.toLowerCase().includes('session') ||
+                submissionError.toLowerCase().includes('log in') ||
+                submissionError.toLowerCase().includes('unauthorized') ||
+                submissionError.toLowerCase().includes('access denied')) && (
+                <Link
+                  to="/login"
+                  className="inline-flex items-center justify-center bg-red-600 hover:bg-red-700 text-white font-bold px-3 py-1.5 rounded text-xs whitespace-nowrap shadow-sm transition active:scale-95"
+                >
+                  Log In Again
+                </Link>
+              )}
             </div>
           )}
 

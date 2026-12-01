@@ -8,6 +8,7 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 
 import { connectDB, isConnectedToMongo } from './config/db.js';
+import { isSupabaseConfigured } from './config/supabase.js';
 import { memoryStore } from './store/memoryStore.js';
 import { errorHandler } from './middleware/errorHandler.js';
 
@@ -56,7 +57,11 @@ app.get('/api/health', (req, res) => {
   res.json({
     status: 'ONLINE',
     service: 'Smart Police Complaint Management System API',
-    database: isConnectedToMongo ? 'MongoDB Atlas / Local' : 'In-Memory Fallback Store (Active)',
+    database: isSupabaseConfigured
+      ? 'Supabase Cloud (Active)'
+      : isConnectedToMongo
+      ? 'MongoDB Atlas / Local'
+      : 'In-Memory Fallback Store (Active)',
     timestamp: new Date().toISOString(),
   });
 });
@@ -106,7 +111,7 @@ const startServer = async () => {
         console.log(`=======================================================`);
         console.log(`🛡️  SMART POLICE COMPLAINT MANAGEMENT SYSTEM BACKEND`);
         console.log(`🚀 Server running on: http://localhost:${PORT}`);
-        console.log(`🌐 Connected Database: ${isConnectedToMongo ? 'MongoDB Atlas / Local' : 'Active Memory Store'}`);
+        console.log(`🌐 Connected Database: ${isSupabaseConfigured ? 'Supabase Cloud (PostgreSQL)' : isConnectedToMongo ? 'MongoDB Atlas / Local' : 'Active Memory Store'}`);
         console.log(`🔑 Admin Initial User: ${process.env.INITIAL_ADMIN_USERNAME || 'harsha'}`);
         console.log(`=======================================================`);
       });

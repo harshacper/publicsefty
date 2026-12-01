@@ -9,6 +9,16 @@ import AuditLog from '../models/AuditLog.js';
 import { isConnectedToMongo } from '../config/db.js';
 import { memoryStore } from '../store/memoryStore.js';
 import { sendComplaintUpdateEmail } from '../utils/emailService.js';
+import {
+  findUserByEmail,
+  findUserById,
+  getAllComplaintsFromSupabase,
+  updateComplaintStatusInSupabase,
+  getAllUsersFromSupabase,
+  getPoliceStationsFromSupabase,
+  isSupabaseConfigured,
+  isUUID,
+} from '../services/supabaseService.js';
 
 const generateToken = (id, role, email) => {
   return jwt.sign(
@@ -33,9 +43,16 @@ export const adminLogin = async (req, res, next) => {
     }
 
     const cleanUsername = username.trim().toLowerCase();
-    let adminUser;
+    let adminUser = null;
 
-    if (isConnectedToMongo) {
+    if (isSupabaseConfigured) {
+      const user = await findUserByEmail(cleanUsername);
+      if (user && ['admin', 'police_officer'].includes(user.role)) {
+        adminUser = user;
+      }
+    }
+
+    if (!adminUser && isConnectedToMongo) {
       adminUser = await User.findOne({
         $and: [
           { role: { $in: ['admin', 'police_officer'] } },
@@ -47,7 +64,9 @@ export const adminLogin = async (req, res, next) => {
           },
         ],
       });
-    } else {
+    }
+
+    if (!adminUser) {
       adminUser = memoryStore.users.find(
         (u) =>
           ['admin', 'police_officer'].includes(u.role) &&
@@ -117,11 +136,19 @@ export const getDashboardMetrics = async (req, res, next) => {
     let stationsList = [];
     let usersList = [];
 
-    if (isConnectedToMongo) {
+    if (isSupabaseConfigured) {
+      complaintsList = await getAllComplaintsFromSupabase();
+      stationsList = await getPoliceStationsFromSupabase();
+      usersList = await getAllUsersFromSupabase();
+    }
+
+    if (complaintsList.length === 0 && isConnectedToMongo) {
       complaintsList = await Complaint.find().lean();
       stationsList = await PoliceStation.find().lean();
       usersList = await User.find().lean();
-    } else {
+    }
+
+    if (complaintsList.length === 0) {
       complaintsList = memoryStore.complaints;
       stationsList = memoryStore.policeStations;
       usersList = memoryStore.users;
@@ -385,6 +412,27 @@ export const updateComplaintStatus = async (req, res, next) => {
 
     let complaint;
     let prevStatus = 'Submitted';
+
+    // 1. Update in Supabase
+    if (isSupabaseConfigured) {
+      try {
+        await updateComplaintStatusInSupabase(
+          id,
+          {
+            currentStatus: newStatus,
+            officialAcknowledgmentRef,
+            officialActionTaken,
+            internalNotes,
+            rejectionReason,
+            isInternal,
+          },
+          req.user,
+          remarks
+        );
+      } catch (sbErr) {
+        console.warn('[Supabase updateComplaintStatus error]', sbErr.message);
+      }
+    }
 
     if (isConnectedToMongo) {
       complaint = await Complaint.findById(id);
@@ -852,9 +900,13 @@ export const exportComplaintsCSV = async (req, res, next) => {
 export const getAllUsers = async (req, res, next) => {
   try {
     let users = [];
-    if (isConnectedToMongo) {
+    if (isSupabaseConfigured) {
+      users = await getAllUsersFromSupabase();
+    }
+    if (users.length === 0 && isConnectedToMongo) {
       users = await User.find().select('-passwordHash').sort({ createdAt: -1 });
-    } else {
+    }
+    if (users.length === 0) {
       users = memoryStore.users.map(({ passwordHash, ...rest }) => rest);
     }
 

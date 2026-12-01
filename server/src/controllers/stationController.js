@@ -3,6 +3,11 @@ import { isConnectedToMongo } from '../config/db.js';
 import { memoryStore } from '../store/memoryStore.js';
 import { rankStationsByDistance, calculateDistance } from '../utils/distanceCalculator.js';
 import { fetchNearbyPoliceStationsFromOverpass } from '../utils/overpassService.js';
+import {
+  getPoliceStationsFromSupabase,
+  getStationByIdFromSupabase,
+  isSupabaseConfigured,
+} from '../services/supabaseService.js';
 
 // @desc    Get all active police stations
 // @route   GET /api/police-stations
@@ -10,9 +15,15 @@ import { fetchNearbyPoliceStationsFromOverpass } from '../utils/overpassService.
 export const getAllStations = async (req, res, next) => {
   try {
     const { city, search } = req.query;
-    let stations;
+    let stations = [];
 
-    if (isConnectedToMongo) {
+    // 1. Fetch from Supabase
+    if (isSupabaseConfigured) {
+      stations = await getPoliceStationsFromSupabase({ city, search });
+    }
+
+    // 2. Fetch from MongoDB if connected
+    if (stations.length === 0 && isConnectedToMongo) {
       const filter = { isActive: true };
       if (city) filter.city = new RegExp(city, 'i');
       if (search) {
@@ -24,7 +35,10 @@ export const getAllStations = async (req, res, next) => {
         ];
       }
       stations = await PoliceStation.find(filter).sort({ city: 1, stationName: 1 });
-    } else {
+    }
+
+    // 3. Fallback to memoryStore
+    if (stations.length === 0) {
       let filtered = memoryStore.policeStations.filter((s) => s.isActive);
       if (city) {
         filtered = filtered.filter((s) => s.city.toLowerCase().includes(city.toLowerCase()));
@@ -58,12 +72,20 @@ export const getAllStations = async (req, res, next) => {
 export const getStationById = async (req, res, next) => {
   try {
     const { id } = req.params;
-    let station;
+    let station = null;
 
-    if (isConnectedToMongo) {
+    if (isSupabaseConfigured) {
+      station = await getStationByIdFromSupabase(id);
+    }
+
+    if (!station && isConnectedToMongo) {
       station = await PoliceStation.findById(id);
-    } else {
-      station = memoryStore.policeStations.find((s) => String(s._id) === String(id));
+    }
+
+    if (!station) {
+      station = memoryStore.policeStations.find(
+        (s) => String(s._id) === String(id) || String(s.id) === String(id) || s.stationCode === id
+      );
     }
 
     if (!station) {
@@ -100,9 +122,15 @@ export const getNearestStations = async (req, res, next) => {
     const lng = Number(longitude);
 
     let dbStations = [];
-    if (isConnectedToMongo) {
+    if (isSupabaseConfigured) {
+      dbStations = await getPoliceStationsFromSupabase();
+    }
+
+    if (dbStations.length === 0 && isConnectedToMongo) {
       dbStations = await PoliceStation.find({ isActive: true });
-    } else {
+    }
+
+    if (dbStations.length === 0) {
       dbStations = memoryStore.policeStations.filter((s) => s.isActive);
     }
 
@@ -112,7 +140,6 @@ export const getNearestStations = async (req, res, next) => {
     let osmStations = [];
     if (includeOsm) {
       try {
-        // Query OpenStreetMap Overpass within specified radius (default up to 15km)
         const osmRadius = Math.min(Number(radius), 15000);
         osmStations = await fetchNearbyPoliceStationsFromOverpass(lat, lng, osmRadius);
       } catch (err) {
@@ -138,7 +165,7 @@ export const getNearestStations = async (req, res, next) => {
       success: true,
       incidentCoordinates: { latitude: lat, longitude: lng },
       recommendedStation: combinedStations[0] || null,
-      stations: combinedStations.slice(0, 10), // Return top 10 closest
+      stations: combinedStations.slice(0, 10),
     });
   } catch (error) {
     next(error);

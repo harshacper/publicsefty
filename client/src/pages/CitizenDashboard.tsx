@@ -49,17 +49,40 @@ export const CitizenDashboard: React.FC = () => {
         serverComplaints = res.complaints;
       }
 
-      // Check local cache backup
-      let localList: Complaint[] = [];
+      const currentUserId = String(user?.id || user?._id || '');
+      const currentUserEmail = (user?.email || '').toLowerCase().trim();
+      const userCacheKey = currentUserEmail
+        ? `local_submitted_complaints_${currentUserEmail}`
+        : 'local_submitted_complaints';
+
+      // Clean legacy unpartitioned key so old demo complaints never appear
       try {
-        const raw = localStorage.getItem('local_submitted_complaints');
-        if (raw) localList = JSON.parse(raw);
+        localStorage.removeItem('local_submitted_complaints');
       } catch (e) {}
 
-      // Merge avoiding duplicates by trackingId
+      // Check user-scoped local cache backup only
+      let localList: Complaint[] = [];
+      if (currentUserEmail) {
+        try {
+          const raw = localStorage.getItem(userCacheKey);
+          if (raw) localList = JSON.parse(raw);
+        } catch (e) {}
+      }
+
+      // Filter local list strictly for this specific citizen
+      const userLocalList = localList.filter((c: any) => {
+        const cUserId = String(c.userId?._id || c.userId?.id || c.userId || '');
+        const cEmail = (c.email || '').toLowerCase().trim();
+        const matchesUser =
+          (currentUserId && cUserId && cUserId === currentUserId) ||
+          (currentUserEmail && cEmail && cEmail === currentUserEmail);
+        return matchesUser;
+      });
+
+      // Merge server complaints with user's own local complaints avoiding duplicates
       const mergedMap = new Map<string, Complaint>();
       serverComplaints.forEach((c) => mergedMap.set(c.trackingId, c));
-      localList.forEach((c) => {
+      userLocalList.forEach((c) => {
         if (!mergedMap.has(c.trackingId)) {
           mergedMap.set(c.trackingId, c);
         }
@@ -70,14 +93,23 @@ export const CitizenDashboard: React.FC = () => {
       );
 
       setComplaints(finalList);
+
+      // Clean up legacy shared cache key to prevent cross-account pollution
       try {
-        localStorage.setItem('local_submitted_complaints', JSON.stringify(finalList));
+        localStorage.removeItem('local_submitted_complaints');
+        if (currentUserEmail) {
+          localStorage.setItem(userCacheKey, JSON.stringify(finalList));
+        }
       } catch (e) {}
     } catch (err) {
       console.error('Failed to load citizen complaints', err);
-      // Fallback to local cache if offline
+      // Fallback to user-scoped local cache if offline
       try {
-        const raw = localStorage.getItem('local_submitted_complaints');
+        const currentUserEmail = (user?.email || '').toLowerCase().trim();
+        const userCacheKey = currentUserEmail
+          ? `local_submitted_complaints_${currentUserEmail}`
+          : 'local_submitted_complaints';
+        const raw = localStorage.getItem(userCacheKey);
         if (raw) setComplaints(JSON.parse(raw));
       } catch (e) {}
     } finally {

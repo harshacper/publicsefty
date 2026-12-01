@@ -61,25 +61,28 @@ export const ComplaintDetails: React.FC = () => {
     }
 
     try {
-      const raw = localStorage.getItem('local_submitted_complaints');
-      if (raw) {
-        const list = JSON.parse(raw);
-        const found = list.find((c: any) => c.trackingId?.toUpperCase() === id.toUpperCase());
-        if (found) {
-          setComplaint(found);
-          setHistory([
-            {
-              _id: 'th_local_init',
-              complaintId: found._id || found.trackingId,
-              previousStatus: 'None',
-              newStatus: found.currentStatus || 'Submitted',
-              updatedBy: `Citizen ${found.fullName}`,
-              remarks: 'Complaint registered and preserved in citizen dossier.',
-              createdAt: found.createdAt || new Date().toISOString(),
-            },
-          ]);
-          setLoading(false);
-          return;
+      const keys = Object.keys(localStorage).filter((k) => k.startsWith('local_submitted_complaints'));
+      for (const k of keys) {
+        const raw = localStorage.getItem(k);
+        if (raw) {
+          const list = JSON.parse(raw);
+          const found = Array.isArray(list) ? list.find((c: any) => c.trackingId?.toUpperCase() === id.toUpperCase()) : null;
+          if (found) {
+            setComplaint(found);
+            setHistory([
+              {
+                _id: 'th_local_init',
+                complaintId: found._id || found.trackingId,
+                previousStatus: 'None',
+                newStatus: found.currentStatus || 'Submitted',
+                updatedBy: `Citizen ${found.fullName}`,
+                remarks: 'Complaint registered and preserved in citizen dossier.',
+                createdAt: found.createdAt || new Date().toISOString(),
+              },
+            ]);
+            setLoading(false);
+            return;
+          }
         }
       }
     } catch (e) {}

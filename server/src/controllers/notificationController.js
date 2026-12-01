@@ -1,18 +1,30 @@
 import Notification from '../models/Notification.js';
 import { isConnectedToMongo } from '../config/db.js';
 import { memoryStore } from '../store/memoryStore.js';
+import {
+  getUserNotificationsFromSupabase,
+  markNotificationReadInSupabase,
+  isSupabaseConfigured,
+  isUUID,
+} from '../services/supabaseService.js';
 
 // @desc    Get notifications for current user
 // @route   GET /api/notifications
 // @access  Private
 export const getMyNotifications = async (req, res, next) => {
   try {
-    const userId = req.user._id || req.user.id;
+    const userId = req.user.id || req.user._id;
     let notifications = [];
 
-    if (isConnectedToMongo) {
+    if (isSupabaseConfigured && isUUID(userId)) {
+      notifications = await getUserNotificationsFromSupabase(userId);
+    }
+
+    if (notifications.length === 0 && isConnectedToMongo) {
       notifications = await Notification.find({ userId }).sort({ createdAt: -1 }).limit(30);
-    } else {
+    }
+
+    if (notifications.length === 0) {
       notifications = memoryStore.notifications
         .filter((n) => String(n.userId) === String(userId))
         .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
@@ -37,7 +49,11 @@ export const getMyNotifications = async (req, res, next) => {
 export const markAsRead = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const userId = req.user._id || req.user.id;
+    const userId = req.user.id || req.user._id;
+
+    if (isSupabaseConfigured && isUUID(id)) {
+      await markNotificationReadInSupabase(id);
+    }
 
     if (isConnectedToMongo) {
       if (id === 'all') {

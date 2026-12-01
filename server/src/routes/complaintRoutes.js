@@ -11,6 +11,12 @@ import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import { isConnectedToMongo } from '../config/db.js';
 import { memoryStore } from '../store/memoryStore.js';
+import {
+  findUserById,
+  findUserByEmail,
+  isSupabaseConfigured,
+  isUUID,
+} from '../services/supabaseService.js';
 
 const router = express.Router();
 
@@ -31,11 +37,26 @@ const optionalProtect = async (req, res, next) => {
       token,
       process.env.JWT_SECRET || 'police_complaint_super_secret_jwt_key_2026_secured'
     );
-    let user;
-    if (isConnectedToMongo) {
-      user = await User.findById(decoded.id).select('-passwordHash');
-    } else {
-      user = memoryStore.users.find((u) => String(u._id) === String(decoded.id));
+    let user = null;
+    if (isSupabaseConfigured) {
+      if (decoded.id && isUUID(decoded.id)) {
+        user = await findUserById(decoded.id);
+      }
+      if (!user && decoded.email) {
+        user = await findUserByEmail(decoded.email);
+      }
+    }
+    if (!user && isConnectedToMongo && decoded.id) {
+      try {
+        user = await User.findById(decoded.id).select('-passwordHash');
+      } catch (e) {}
+    }
+    if (!user) {
+      user = memoryStore.users.find(
+        (u) =>
+          String(u._id) === String(decoded.id) ||
+          (decoded.email && u.email === decoded.email)
+      );
     }
     if (user) {
       req.user = user;

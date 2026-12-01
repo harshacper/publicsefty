@@ -6,6 +6,14 @@ import { isConnectedToMongo } from '../config/db.js';
 import { memoryStore } from '../store/memoryStore.js';
 import cloudinary, { isCloudinaryConfigured } from '../config/cloudinary.js';
 import fs from 'fs';
+import {
+  createComplaintInSupabase,
+  getCitizenComplaintsFromSupabase,
+  getComplaintByTrackingIdFromSupabase,
+  updateUserInSupabase,
+  isSupabaseConfigured,
+  isUUID,
+} from '../services/supabaseService.js';
 
 // Helper to generate a unique formal tracking ID
 const generateTrackingId = () => {
@@ -19,7 +27,7 @@ const generateTrackingId = () => {
 // @access  Private (Citizen)
 export const createComplaint = async (req, res, next) => {
   try {
-    const userId = req.user._id || req.user.id;
+    const userId = req.user.id || req.user._id;
     const {
       fullName,
       age,
@@ -67,6 +75,22 @@ export const createComplaint = async (req, res, next) => {
       });
     }
 
+    // Sync auto-recovered user profile details into Supabase if incomplete
+    if (
+      isSupabaseConfigured &&
+      isUUID(userId) &&
+      (req.user.phone === 'Not Provided' || !req.user.phone)
+    ) {
+      updateUserInSupabase(userId, {
+        fullName: fullName.trim(),
+        phone: phone.trim(),
+        address: address || '',
+        city: city || '',
+        state: state || '',
+        pinCode: pinCode || '',
+      }).catch(() => {});
+    }
+
     // Process uploaded evidence files
     const evidenceImages = [];
     if (req.files && req.files.length > 0) {
@@ -85,11 +109,33 @@ export const createComplaint = async (req, res, next) => {
               fileSize: file.size,
               uploadedAt: new Date(),
             });
-            // Clean up temporary local file
             fs.unlinkSync(file.path);
           } catch (uploadErr) {
             console.warn('[Cloudinary Upload Error]', uploadErr.message);
-            // Fallback to local file URL
+            const relativePath = `/uploads/evidence/${file.filename}`;
+            evidenceImages.push({
+              url: relativePath,
+              publicId: file.filename,
+              fileName: file.originalname,
+              fileType: file.mimetype,
+              fileSize: file.size,
+              uploadedAt: new Date(),
+            });
+          }
+        } else if (process.env.VERCEL && file.size <= 2 * 1024 * 1024) {
+          try {
+            const fileBuffer = fs.readFileSync(file.path);
+            const dataUri = `data:${file.mimetype};base64,${fileBuffer.toString('base64')}`;
+            evidenceImages.push({
+              url: dataUri,
+              publicId: file.filename,
+              fileName: file.originalname,
+              fileType: file.mimetype,
+              fileSize: file.size,
+              uploadedAt: new Date(),
+            });
+            fs.unlinkSync(file.path);
+          } catch (readErr) {
             const relativePath = `/uploads/evidence/${file.filename}`;
             evidenceImages.push({
               url: relativePath,
@@ -101,7 +147,6 @@ export const createComplaint = async (req, res, next) => {
             });
           }
         } else {
-          // Local storage URL
           const relativePath = `/uploads/evidence/${file.filename}`;
           evidenceImages.push({
             url: relativePath,
@@ -116,135 +161,180 @@ export const createComplaint = async (req, res, next) => {
     }
 
     const trackingId = generateTrackingId();
+    let newComplaint = null;
 
-    let newComplaint;
-
-    if (isConnectedToMongo) {
-      newComplaint = await Complaint.create({
-        trackingId,
-        userId,
-        fullName: fullName.trim(),
-        age: Number(age),
-        gender,
-        phone: phone.trim(),
-        email: email.trim().toLowerCase(),
-        address: address || '',
-        city: city || '',
-        state: state || '',
-        pinCode: pinCode || '',
-        complaintTitle: complaintTitle.trim(),
-        category,
-        description: description.trim(),
-        incidentDate,
-        incidentTime,
-        incidentLocation: incidentLocation.trim(),
-        incidentLatitude: Number(incidentLatitude),
-        incidentLongitude: Number(incidentLongitude),
-        suspectInfo: suspectInfo || '',
-        witnessInfo: witnessInfo || '',
-        additionalInfo: additionalInfo || '',
-        selectedPoliceStationId,
-        evidenceImages,
-        currentStatus: 'Submitted',
-      });
-
-      // Create Initial Tracking History Record
-      await TrackingHistory.create({
-        complaintId: newComplaint._id,
-        previousStatus: 'None',
-        newStatus: 'Submitted',
-        updatedBy: `Citizen ${fullName}`,
-        updatedById: userId,
-        remarks: 'Complaint registered successfully by citizen. Awaiting administrative verification.',
-        isInternal: false,
-      });
-
-      // Create Citizen Notification
-      await Notification.create({
-        userId,
-        complaintId: newComplaint._id,
-        trackingId,
-        title: 'Complaint Registered Successfully',
-        message: `Your complaint has been submitted under tracking ID ${trackingId}. Initial status: Submitted.`,
-      });
-    } else {
-      const complaintId = `complaint_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-      newComplaint = {
-        _id: complaintId,
-        id: complaintId,
-        trackingId,
-        userId: String(userId),
-        fullName: fullName.trim(),
-        age: Number(age),
-        gender,
-        phone: phone.trim(),
-        email: email.trim().toLowerCase(),
-        address: address || '',
-        city: city || '',
-        state: state || '',
-        pinCode: pinCode || '',
-        complaintTitle: complaintTitle.trim(),
-        category,
-        description: description.trim(),
-        incidentDate,
-        incidentTime,
-        incidentLocation: incidentLocation.trim(),
-        incidentLatitude: Number(incidentLatitude),
-        incidentLongitude: Number(incidentLongitude),
-        suspectInfo: suspectInfo || '',
-        witnessInfo: witnessInfo || '',
-        additionalInfo: additionalInfo || '',
-        selectedPoliceStationId,
-        evidenceImages,
-        currentStatus: 'Submitted',
-        assignedAdminId: null,
-        officialAcknowledgmentRef: '',
-        officialActionTaken: '',
-        internalNotes: '',
-        submittedAt: new Date(),
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-      memoryStore.complaints.unshift(newComplaint);
-
-      // Tracking History
-      memoryStore.trackingHistories.push({
-        _id: `th_${Date.now()}`,
-        complaintId,
-        previousStatus: 'None',
-        newStatus: 'Submitted',
-        updatedBy: `Citizen ${fullName}`,
-        updatedById: userId,
-        remarks: 'Complaint registered successfully by citizen. Awaiting administrative verification.',
-        isInternal: false,
-        createdAt: new Date(),
-      });
-
-      // Notification
-      memoryStore.notifications.unshift({
-        _id: `notif_${Date.now()}`,
-        userId,
-        complaintId,
-        trackingId,
-        title: 'Complaint Registered Successfully',
-        message: `Your complaint has been submitted under tracking ID ${trackingId}. Initial status: Submitted.`,
-        isRead: false,
-        createdAt: new Date(),
-      });
-
-      // Persist to disk so data is never lost
-      memoryStore.saveToDisk('complaints');
-      memoryStore.saveToDisk('trackingHistories');
-      memoryStore.saveToDisk('notifications');
+    // 1. Save directly into Supabase (Primary Cloud Store)
+    if (isSupabaseConfigured) {
+      try {
+        newComplaint = await createComplaintInSupabase({
+          trackingId,
+          userId,
+          fullName: fullName.trim(),
+          age: Number(age),
+          gender,
+          phone: phone.trim(),
+          email: email.trim().toLowerCase(),
+          address: address || '',
+          city: city || '',
+          state: state || '',
+          pinCode: pinCode || '',
+          complaintTitle: complaintTitle.trim(),
+          category,
+          description: description.trim(),
+          incidentDate,
+          incidentTime,
+          incidentLocation: incidentLocation.trim(),
+          incidentLatitude: Number(incidentLatitude),
+          incidentLongitude: Number(incidentLongitude),
+          suspectInfo: suspectInfo || '',
+          witnessInfo: witnessInfo || '',
+          additionalInfo: additionalInfo || '',
+          selectedPoliceStationId,
+          evidenceImages,
+          currentStatus: 'Submitted',
+        });
+        console.log(`[Supabase] Complaint saved to Supabase: ${trackingId} (${newComplaint.id})`);
+      } catch (supabaseErr) {
+        console.warn('[Supabase] Failed to save complaint to Supabase, continuing with local store:', supabaseErr.message);
+      }
     }
+
+    // 2. Save into MongoDB if connected
+    if (isConnectedToMongo) {
+      try {
+        const mongoComplaint = await Complaint.create({
+          trackingId,
+          userId,
+          fullName: fullName.trim(),
+          age: Number(age),
+          gender,
+          phone: phone.trim(),
+          email: email.trim().toLowerCase(),
+          address: address || '',
+          city: city || '',
+          state: state || '',
+          pinCode: pinCode || '',
+          complaintTitle: complaintTitle.trim(),
+          category,
+          description: description.trim(),
+          incidentDate,
+          incidentTime,
+          incidentLocation: incidentLocation.trim(),
+          incidentLatitude: Number(incidentLatitude),
+          incidentLongitude: Number(incidentLongitude),
+          suspectInfo: suspectInfo || '',
+          witnessInfo: witnessInfo || '',
+          additionalInfo: additionalInfo || '',
+          selectedPoliceStationId,
+          evidenceImages,
+          currentStatus: 'Submitted',
+        });
+
+        await TrackingHistory.create({
+          complaintId: mongoComplaint._id,
+          previousStatus: 'None',
+          newStatus: 'Submitted',
+          updatedBy: `Citizen ${fullName}`,
+          updatedById: userId,
+          remarks: 'Complaint registered successfully by citizen. Awaiting administrative verification.',
+          isInternal: false,
+        });
+
+        await Notification.create({
+          userId,
+          complaintId: mongoComplaint._id,
+          trackingId,
+          title: 'Complaint Registered Successfully',
+          message: `Your complaint has been submitted under tracking ID ${trackingId}. Initial status: Submitted.`,
+        });
+
+        if (!newComplaint) newComplaint = mongoComplaint;
+      } catch (mongoErr) {
+        console.warn('[MongoDB] Complaint create error:', mongoErr.message);
+      }
+    }
+
+    // 3. Fallback / Local sync into memoryStore
+    const complaintId = newComplaint?.id || `complaint_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+    const memComplaint = {
+      _id: complaintId,
+      id: complaintId,
+      trackingId,
+      userId: String(userId),
+      fullName: fullName.trim(),
+      age: Number(age),
+      gender,
+      phone: phone.trim(),
+      email: email.trim().toLowerCase(),
+      address: address || '',
+      city: city || '',
+      state: state || '',
+      pinCode: pinCode || '',
+      complaintTitle: complaintTitle.trim(),
+      category,
+      description: description.trim(),
+      incidentDate,
+      incidentTime,
+      incidentLocation: incidentLocation.trim(),
+      incidentLatitude: Number(incidentLatitude),
+      incidentLongitude: Number(incidentLongitude),
+      suspectInfo: suspectInfo || '',
+      witnessInfo: witnessInfo || '',
+      additionalInfo: additionalInfo || '',
+      selectedPoliceStationId,
+      evidenceImages,
+      currentStatus: 'Submitted',
+      assignedAdminId: null,
+      officialAcknowledgmentRef: '',
+      officialActionTaken: '',
+      internalNotes: '',
+      submittedAt: new Date(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    memoryStore.complaints.unshift(memComplaint);
+
+    memoryStore.trackingHistories.push({
+      _id: `th_${Date.now()}`,
+      complaintId,
+      previousStatus: 'None',
+      newStatus: 'Submitted',
+      updatedBy: `Citizen ${fullName}`,
+      updatedById: userId,
+      remarks: 'Complaint registered successfully by citizen. Awaiting administrative verification.',
+      isInternal: false,
+      createdAt: new Date(),
+    });
+
+    memoryStore.notifications.unshift({
+      _id: `notif_${Date.now()}`,
+      userId,
+      complaintId,
+      trackingId,
+      title: 'Complaint Registered Successfully',
+      message: `Your complaint has been submitted under tracking ID ${trackingId}. Initial status: Submitted.`,
+      isRead: false,
+      createdAt: new Date(),
+    });
+
+    memoryStore.saveToDisk('complaints');
+    memoryStore.saveToDisk('trackingHistories');
+    memoryStore.saveToDisk('notifications');
+
+    if (!newComplaint) newComplaint = memComplaint;
 
     // Populate police station details for immediate response & acknowledgment slip
     let stationObj = null;
-    if (isConnectedToMongo) {
-      stationObj = await PoliceStation.findById(selectedPoliceStationId);
-    } else {
+    if (newComplaint.selectedPoliceStationId && typeof newComplaint.selectedPoliceStationId === 'object') {
+      stationObj = newComplaint.selectedPoliceStationId;
+    } else if (isConnectedToMongo) {
+      try {
+        stationObj = await PoliceStation.findById(selectedPoliceStationId);
+      } catch (e) {}
+    }
+    if (!stationObj) {
       stationObj = memoryStore.policeStations.find(
-        (s) => String(s._id) === String(selectedPoliceStationId)
+        (s) => String(s._id) === String(selectedPoliceStationId) || String(s.id) === String(selectedPoliceStationId)
       );
     }
 
@@ -269,63 +359,63 @@ export const createComplaint = async (req, res, next) => {
 // @access  Private (Citizen)
 export const getMyComplaints = async (req, res, next) => {
   try {
-    const userId = String(req.user._id || req.user.id || '');
+    const userId = String(req.user.id || req.user._id || '');
     const userEmail = (req.user.email || '').toLowerCase().trim();
     const userPhone = (req.user.phone || '').replace(/[^0-9]/g, '');
-    let complaints;
+    let complaints = [];
 
+    // 1. Fetch from Supabase (Primary Real-Time Cloud Store)
+    if (isSupabaseConfigured) {
+      complaints = await getCitizenComplaintsFromSupabase(userId, userEmail);
+      return res.json({
+        success: true,
+        count: complaints.length,
+        complaints,
+      });
+    }
+
+    // 2. Fallback to MongoDB if Supabase not configured
     if (isConnectedToMongo) {
       const orConditions = [];
       if (userId) orConditions.push({ userId });
       if (userEmail) orConditions.push({ email: userEmail });
 
-      let query = orConditions.length > 0 ? { $or: orConditions } : { userId };
-      if (req.user.role === 'admin') {
-        const adminSpecific = await Complaint.find(query)
-          .populate('selectedPoliceStationId', 'stationName stationCode address contactNumber city email jurisdiction')
-          .sort({ createdAt: -1 });
-        if (adminSpecific.length > 0) {
-          complaints = adminSpecific;
-        } else {
-          complaints = await Complaint.find()
-            .populate('selectedPoliceStationId', 'stationName stationCode address contactNumber city email jurisdiction')
-            .sort({ createdAt: -1 });
-        }
-      } else {
-        complaints = await Complaint.find(query)
-          .populate('selectedPoliceStationId', 'stationName stationCode address contactNumber city email jurisdiction')
-          .sort({ createdAt: -1 });
-      }
-    } else {
-      let filtered = memoryStore.complaints.filter((c) => {
-        const cUserId = String(c.userId?._id || c.userId?.id || c.userId || '');
-        const cEmail = (c.email || '').toLowerCase().trim();
-        const cPhone = (c.phone || '').replace(/[^0-9]/g, '');
+      const query = orConditions.length > 0 ? { $or: orConditions } : { userId };
+      complaints = await Complaint.find(query)
+        .populate('selectedPoliceStationId', 'stationName stationCode address contactNumber city email jurisdiction')
+        .sort({ createdAt: -1 });
 
-        const matchesId = Boolean(userId && cUserId === userId);
-        const matchesEmail = Boolean(userEmail && cEmail === userEmail);
-        const matchesPhone = Boolean(userPhone && cPhone && cPhone === userPhone);
-
-        return matchesId || matchesEmail || matchesPhone;
+      return res.json({
+        success: true,
+        count: complaints.length,
+        complaints,
       });
-
-      // If user is admin and has 0 personal complaints, show all complaints so admin can monitor them in the citizen view too
-      if (filtered.length === 0 && req.user.role === 'admin') {
-        filtered = [...memoryStore.complaints];
-      }
-
-      complaints = filtered
-        .map((c) => {
-          const station = memoryStore.policeStations.find(
-            (s) => String(s._id) === String(c.selectedPoliceStationId?._id || c.selectedPoliceStationId)
-          );
-          return {
-            ...c,
-            selectedPoliceStationId: station || c.selectedPoliceStationId || { stationName: 'Police Station' },
-          };
-        })
-        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
     }
+
+    // 3. Fallback to memoryStore with STRICT user matching
+    const filtered = memoryStore.complaints.filter((c) => {
+      const cUserId = String(c.userId?._id || c.userId?.id || c.userId || '');
+      const cEmail = (c.email || '').toLowerCase().trim();
+      const cPhone = (c.phone || '').replace(/[^0-9]/g, '');
+
+      const matchesId = Boolean(userId && cUserId === userId);
+      const matchesEmail = Boolean(userEmail && cEmail === userEmail);
+      const matchesPhone = Boolean(userPhone && cPhone && cPhone === userPhone);
+
+      return matchesId || matchesEmail || matchesPhone;
+    });
+
+    complaints = filtered
+      .map((c) => {
+        const station = memoryStore.policeStations.find(
+          (s) => String(s._id) === String(c.selectedPoliceStationId?._id || c.selectedPoliceStationId)
+        );
+        return {
+          ...c,
+          selectedPoliceStationId: station || c.selectedPoliceStationId || { stationName: 'Police Station' },
+        };
+      })
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
     res.json({
       success: true,
@@ -345,66 +435,66 @@ export const getComplaintByTrackingId = async (req, res, next) => {
     const { trackingId } = req.params;
     const cleanId = trackingId.trim().toUpperCase();
 
-    let complaint;
+    let complaint = null;
     let history = [];
 
-    if (isConnectedToMongo) {
-      complaint = await Complaint.findOne({ trackingId: cleanId })
+    // 1. Fetch from Supabase
+    if (isSupabaseConfigured) {
+      const result = await getComplaintByTrackingIdFromSupabase(cleanId);
+      if (result) {
+        complaint = result.complaint;
+        history = result.history;
+      }
+    }
+
+    // 2. Fetch from MongoDB
+    if (!complaint && isConnectedToMongo) {
+      const mongoComplaint = await Complaint.findOne({ trackingId: cleanId })
         .populate('selectedPoliceStationId', 'stationName stationCode address contactNumber city email jurisdiction')
         .populate('assignedAdminId', 'fullName email');
 
-      if (!complaint) {
-        return res.status(404).json({
-          success: false,
-          message: `Complaint with tracking ID "${cleanId}" was not found. Please verify the tracking number.`,
-        });
+      if (mongoComplaint) {
+        complaint = mongoComplaint;
+        const historyFilter = { complaintId: mongoComplaint._id };
+        if (!req.user || req.user.role === 'citizen') {
+          historyFilter.isInternal = false;
+        }
+        history = await TrackingHistory.find(historyFilter).sort({ createdAt: 1 });
       }
-
-      // Access permission: tracking is accessible via valid Tracking ID;
-      // Complainants and Admins see full dossier; public viewers see non-sensitive tracking timeline
-
-      // Fetch tracking history
-      // If admin, show all; if citizen, hide internal notes
-      const historyFilter = { complaintId: complaint._id };
-      if (!req.user || req.user.role === 'citizen') {
-        historyFilter.isInternal = false;
-      }
-
-      history = await TrackingHistory.find(historyFilter).sort({ createdAt: 1 });
-    } else {
-      complaint = memoryStore.complaints.find((c) => c.trackingId.toUpperCase() === cleanId);
-
-      if (!complaint) {
-        return res.status(404).json({
-          success: false,
-          message: `Complaint with tracking ID "${cleanId}" was not found. Please verify the tracking number.`,
-        });
-      }
-
-      // Valid tracking ID found in memory store
-
-      const station = memoryStore.policeStations.find(
-        (s) => String(s._id) === String(complaint.selectedPoliceStationId)
-      );
-
-      const assignedAdmin = memoryStore.users.find(
-        (u) => String(u._id) === String(complaint.assignedAdminId)
-      );
-
-      complaint = {
-        ...complaint,
-        selectedPoliceStationId: station || { stationName: 'Police Station' },
-        assignedAdminId: assignedAdmin || null,
-      };
-
-      const isAdmin = req.user && ['admin', 'police_officer'].includes(req.user.role);
-      history = memoryStore.trackingHistories
-        .filter((th) => String(th.complaintId) === String(complaint._id))
-        .filter((th) => (isAdmin ? true : !th.isInternal))
-        .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
     }
 
-    // Mask sensitive phone/address if accessed without login
+    // 3. Fallback to memoryStore
+    if (!complaint) {
+      const memComplaint = memoryStore.complaints.find((c) => c.trackingId?.toUpperCase() === cleanId);
+      if (memComplaint) {
+        const station = memoryStore.policeStations.find(
+          (s) => String(s._id) === String(memComplaint.selectedPoliceStationId) || String(s.id) === String(memComplaint.selectedPoliceStationId)
+        );
+        const assignedAdmin = memoryStore.users.find(
+          (u) => String(u._id) === String(memComplaint.assignedAdminId) || String(u.id) === String(memComplaint.assignedAdminId)
+        );
+        complaint = {
+          ...memComplaint,
+          selectedPoliceStationId: station || { stationName: 'Police Station' },
+          assignedAdminId: assignedAdmin || null,
+        };
+
+        const isAdmin = req.user && ['admin', 'police_officer'].includes(req.user.role);
+        history = memoryStore.trackingHistories
+          .filter((th) => String(th.complaintId) === String(memComplaint._id) || String(th.complaintId) === String(memComplaint.id))
+          .filter((th) => (isAdmin ? true : !th.isInternal))
+          .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+      }
+    }
+
+    if (!complaint) {
+      return res.status(404).json({
+        success: false,
+        message: `Complaint with tracking ID "${cleanId}" was not found. Please verify the tracking number.`,
+      });
+    }
+
+    // Mask sensitive details for unauthenticated/citizen requests
     let complaintData = typeof complaint.toObject === 'function' ? complaint.toObject() : { ...complaint };
     if (!req.user || req.user.role === 'citizen') {
       delete complaintData.internalNotes;
